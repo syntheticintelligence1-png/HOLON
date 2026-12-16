@@ -12,7 +12,7 @@ from the CI run that made both. It carries:
              summary) is not an input of this verdict
   outputs    every path the process wrote, deleted or renamed, and every directory it wrote into, are outputs: no
              entry of the trace; the trace is evaluated at the end of the run, the state committed with its records
-  listings   every directory it listed (os.listdir, os.scandir, glob), keyed by its sorted names
+  listings   directories it listed (os.listdir, os.scandir, glob), keyed by sorted non-skipped names
   stats      every path whose existence or kind it asked about (os.stat and os.lstat, which os.path and pathlib use),
              with the answer (none for a path whose directory listing is recorded)
   subprocs   every subprocess: its argv, the content of each argument that is a file (with the import closure of a
@@ -39,7 +39,8 @@ import subprocess
 import sys
 from pathlib import Path
 
-VERSION = 2
+# V2 hashed cache entries. Never reinterpret an old digest as a filtered listing.
+VERSION = 3
 RECORD = re.compile(r"results/(M\d+|T\d+)/(L_[^/]+)\.json")
 # never inputs: caches, and build/ (gitignored; a compiled model under build/<kind>/<sha256 of its sources>/ is derived
 # from gen/<M>/model/*.bend, which a trace records itself, and a fresh checkout has none until it builds one)
@@ -186,7 +187,7 @@ class Tracer:
         root = self.root
         reads = {r: h(root / r) for r in self.reads if not self.output(r)}
         recs = {r: (i, h(root / r)) for r, i in self.rec_reads.items() if not self.output(r)}
-        lists = {d: listing(root / d) for d in self.lists if not self.out_dir(d)}
+        lists = {d: listing(root, d) for d in self.lists if not self.out_dir(d)}
         listed = set(self.lists)
         stats = {r: kind(root / r) for r in self.stats
                  if r not in self.reads and not self.output(r) and not self.out_dir(str(Path(r).parent))
@@ -245,9 +246,12 @@ def h(p: Path) -> str | None:
     return v[:16] if v else None
 
 
-def listing(p: Path) -> str:
+def listing(root: Path, directory: str = ".") -> str:
+    """Hash the names of inputs using the same repo-relative exclusions as Tracer.rel."""
+    parent = Path(directory)
     try:
-        names = sorted(os.listdir(p))
+        names = sorted(name for name in os.listdir(root / parent)
+                       if not SKIP.search((parent / name).as_posix()))
     except OSError:
         names = None
     return sha(json.dumps(names).encode())[:16]
@@ -370,7 +374,7 @@ def check(root: Path, trace: dict, records: bool = True) -> str | None:
     for r, v in (trace.get("listings") or {}).items():
         if SKIP.search(r):
             continue
-        if listing(root / r) != v:
+        if listing(root, r) != v:
             return f"listing of {r or '.'} changed"
     for r, v in (trace.get("stats") or {}).items():
         if SKIP.search(r):
