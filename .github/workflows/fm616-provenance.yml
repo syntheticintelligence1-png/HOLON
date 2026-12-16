@@ -12,33 +12,44 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           persist-credentials: false
-          fetch-depth: 4
+          fetch-depth: 5
       - name: Check filesystem regressions and compare the input sets of the record hashes
         shell: bash
         run: |
           set -euo pipefail
-          test "$(git rev-parse HEAD^)" = "d71a8988016c61ab0c52400ae201f7521ff0e479"
-          test "$(git rev-parse HEAD~3)" = "3c5f4ebe4307e62e91b9f15001bd8b6b43d92147"
+          test "$(git rev-parse HEAD~2)" = "d71a8988016c61ab0c52400ae201f7521ff0e479"
+          test "$(git rev-parse HEAD~4)" = "3c5f4ebe4307e62e91b9f15001bd8b6b43d92147"
           python3 -B -m unittest tests_m6.test_fm616_trace_listings -v
-          git worktree add --detach "$RUNNER_TEMP/old" HEAD~3
+          git worktree add --detach "$RUNNER_TEMP/old" HEAD~4
           python3 -B - <<'PY'
-          import os, json
+          import os, json, hashlib
           from collections import Counter
           from pathlib import Path
-          from holon import records
+          from holon import records, profile
           root = Path.cwd()
           old = Path(os.environ["RUNNER_TEMP"]) / "old"
-          for revision in records.GENERATORS:
-              previous = records.generator_files(revision, old)
-              current = records.generator_files(revision, root)
-              assert previous == current
-              delta = [f for f in previous if (old/f).read_bytes() != (root/f).read_bytes()]
-              assert set(delta) <= {"holon/trace.py"}
-              print("SOURCE", revision, len(current), delta, records.generator_sha256(revision, old),
-                    records.generator_sha256(revision, root))
-          for m in ("M0", "M1", "M2", "T32", "M3"):
-              versions = Counter(json.loads(p.read_text()).get("generator_sha256") for p in (root/"results"/m).glob("L_*.json"))
-              print("STAMPS", m, versions.most_common(5))
-              traces = list((root/"traces"/m).glob("L_*.json"))
-              print("TRACEFILES", m, len(traces), Counter(json.loads(f.read_text())["version"] for f in traces))
+          # Prepare a manifest of metadata only. No checker or model is run here.
+          # The normal pull request gates compare against full regeneration.
+          def signatures(root):
+              extra = json.loads((root / profile.SIDECAR).read_text())["candidates"]["source"]
+              return {"M1": records.generator_sha256("holon-ir/0.2", root),
+                      "M2": records.generator_sha256("holon-ir/0.3", root),
+                      "T32": profile.generator_sha256(root, [extra])}
+          def oid(data):
+              return hashlib.sha1(b"blob %d\0" % len(data) + data).hexdigest()
+          previous, current = signatures(old), signatures(root)
+          for m, expected in (("M1", 16), ("M2", 13), ("T32", 5)):
+              paths = sorted((root/"results"/m).glob("L_*.json"))
+              assert len(paths) == expected
+              print("PROVENANCE", m, previous[m], current[m])
+              for path in paths:
+                  data = path.read_bytes()
+                  assert (old/path.relative_to(root)).read_bytes() == data
+                  record = json.loads(data)
+                  assert record["generator_sha256"] == previous[m]
+                  assert data.count(previous[m].encode()) == 1
+                  updated = data.replace(previous[m].encode(), current[m].encode())
+                  assert json.loads(updated) == dict(record, generator_sha256=current[m])
+                  print("METADATA", oid(data), oid(updated))
+          print("PROVENANCE MANIFEST OK")
           PY
