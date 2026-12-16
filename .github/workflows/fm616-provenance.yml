@@ -1,0 +1,44 @@
+name: F-M6-16 provenance audit
+on:
+  push:
+    branches: [codex/ci-fm616-provenance]
+permissions:
+  contents: read
+jobs:
+  provenance:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+          fetch-depth: 4
+      - name: Check filesystem regressions and compare the input sets of the record hashes
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD^)" = "d71a8988016c61ab0c52400ae201f7521ff0e479"
+          test "$(git rev-parse HEAD~3)" = "3c5f4ebe4307e62e91b9f15001bd8b6b43d92147"
+          python3 -B -m unittest tests_m6.test_fm616_trace_listings -v
+          git worktree add --detach "$RUNNER_TEMP/old" HEAD~3
+          python3 -B - <<'PY'
+          import os, json
+          from collections import Counter
+          from pathlib import Path
+          from holon import records
+          root = Path.cwd()
+          old = Path(os.environ["RUNNER_TEMP"]) / "old"
+          for revision in records.GENERATORS:
+              previous = records.generator_files(revision, old)
+              current = records.generator_files(revision, root)
+              assert previous == current
+              delta = [f for f in previous if (old/f).read_bytes() != (root/f).read_bytes()]
+              assert set(delta) <= {"holon/trace.py"}
+              print("SOURCE", revision, len(current), delta, records.generator_sha256(revision, old),
+                    records.generator_sha256(revision, root))
+          for m in ("M0", "M1", "M2", "T32", "M3"):
+              versions = Counter(json.loads(p.read_text()).get("generator_sha256") for p in (root/"results"/m).glob("L_*.json"))
+              print("STAMPS", m, versions.most_common(5))
+              traces = list((root/"traces"/m).glob("L_*.json"))
+              print("TRACEFILES", m, len(traces), Counter(json.loads(f.read_text())["version"] for f in traces))
+          PY
