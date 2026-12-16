@@ -403,6 +403,10 @@ jobs:
             # (TestLinkedFixtureFlip). Fixtures are synthetic; nothing here analyses a sealed target (Q56 (5)).
             timeout: 30
             run: python -m unittest tests_m6.test_fm615_unbound_precheck -v
+          - name: tests-m6-fm616
+            # Pure filesystem fixtures. No archived traces or target repositories are used.
+            timeout: 10
+            run: python -m unittest tests_m6.test_fm616_trace_listings -v
           - name: tests-m6-base
             # HUMAN_ANSWERS Q104 (1) and Q109 (F-M6-12): spec/M6/lib/base_run.json, the measured base, is
             # tools/base_protocol.py's output (B1); it loses no key of the root or of a landed protocol, empty dicts
